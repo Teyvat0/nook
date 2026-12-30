@@ -19,7 +19,22 @@
 
 桌面 5.5 英寸小副屏坐远了看不清字，调大系统缩放又容易让普通窗口上下截断。**一隅 (Nook)** 基于开源项目 [Shoji](https://github.com/Taheri-meisam/shoji) 打造，针对 Windows 平台与中文环境进行了瘦身、全量简体中文化与视觉重构：开机自动全屏常驻副屏，**默认展示信息看板，放歌自动切到歌词屏，玩游戏自动切到性能监控，还能滑动切换到触控快捷面板**。
 
-> 当前为 `v1.0.0` 源码初始阶段，**暂未发布 Release 安装包**，欢迎参考下方 [从源码构建](#从源码构建与打包) 自行编译打包。
+> 欢迎前往 [Releases 页面](https://github.com/Teyvat0/nook/releases/latest) 直接下载免环境安装包或便携版。
+
+---
+
+## 下载与安装
+
+前往 [GitHub Releases](https://github.com/Teyvat0/nook/releases/latest) 下载最新版本（所有版本均为自包含打包，**无需预装 .NET 10**）：
+
+| 版本 | 文件 | 使用方式 |
+|------|------|----------|
+| **安装版** | `Nook-Setup.exe` | 运行后选择安装（无需管理员权限，默认安装至 `%LOCALAPPDATA%\Programs\Nook`） |
+| **绿色便携版** | `Nook-portable.zip` | 解压即用，内置 `portable` 标记，配置与日志保存在程序同级 `data\` 目录 |
+| **单文件版** | `Nook.exe` | 独立自包含单文件程序，可直接运行 |
+
+- 首次运行若 Windows SmartScreen 提示未签名，点击 **「更多信息 → 仍要运行」** 即可。
+- 每个 Release 均附带 `SHA256SUMS.txt` 校验文件，可用于核对下载完整性。
 
 ---
 

@@ -1,0 +1,351 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Shoji.Core;
+
+public enum OptionKind { Text, Secret, Bool, Folder }
+
+/// <summary>A per-tile setting shown in Settings. Most live in <see cref="ModuleConfig.Options"/>; a few are typed fields.</summary>
+public sealed record OptionSpec(string Key, string Label, string Hint, OptionKind Kind = OptionKind.Text)
+{
+    /// <summary>
+    /// When the option has a fixed set of answers: what is saved and what Settings shows for it. The first one is the
+    /// default (saved as nothing). Settings draws these as a list instead of a text box.
+    /// </summary>
+    public (string Value, string Label)[]? Choices { get; init; }
+
+    /// <summary>Which of <see cref="Choices"/> a tile has now (the first when unset or unknown).</summary>
+    public int ChoiceIndex(ModuleConfig m)
+    {
+        string? value = Get(m)?.Trim();
+        int at = value == null || Choices == null ? -1 : Array.FindIndex(Choices, c => c.Value.Equals(value, StringComparison.OrdinalIgnoreCase));
+        return Math.Max(0, at);
+    }
+
+    public void SetChoice(ModuleConfig m, int index) => Set(m, index <= 0 || Choices == null || index >= Choices.Length ? null : Choices[index].Value);
+
+    public string? Get(ModuleConfig m) => Key switch
+    {
+        "City" => m.City,
+        "Host" => m.Host,
+        "Zones" => m.Zones == null ? null : string.Join("; ", m.Zones.Select(z => z.Label == null ? z.Zone : $"{z.Zone}={z.Label}")),
+        _ => m.Opt(Key),
+    };
+
+    public void Set(ModuleConfig m, string? value)
+    {
+        value = string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+        switch (Key)
+        {
+            case "City": m.City = value; break;
+            case "Host": m.Host = value; break;
+            case "Zones":
+                // "Tokyo Standard Time=Tokyo; America/New_York=New York"
+                m.Zones = value?.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(z => z.Split('=', 2, StringSplitOptions.TrimEntries))
+                    .Select(p => new ZoneRef { Zone = p[0], Label = p.Length > 1 ? p[1] : null })
+                    .ToList();
+                break;
+            default: m.SetOpt(Key, value); break;
+        }
+    }
+}
+
+/// <summary>A tile type the dashboard knows how to build.</summary>
+public sealed record ModuleInfo(string Type, string Name, string Kanji, string Description, int DefaultSpan = 1, OptionSpec[]? Options = null)
+{
+    public OptionSpec[] OptionList => Options ?? Array.Empty<OptionSpec>();
+
+    /// <summary>Gauge styles this tile can be drawn in (first = the plain default). Chosen per tile ("Style" option) or by the theme.</summary>
+    public (string Id, string Name)[] Styles { get; init; } = Array.Empty<(string, string)>();
+}
+
+/// <summary>Every module type, with the names, descriptions and options shown in Settings, plus layout presets.</summary>
+public static class ModuleCatalog
+{
+    static OptionSpec Large(string what) => new("Large", "Large", $"Fill the tile with a big {what}", OptionKind.Bool);
+
+    public static readonly IReadOnlyList<ModuleInfo> All = new ModuleInfo[]
+    {
+        new("clock", "Clock", "时钟", "Time, date, weather and PC uptime", 2, new[]
+        {
+            Large("clock"),
+            new OptionSpec("HideWeather", "Weather", "Hide the weather next to the time", OptionKind.Bool),
+            new OptionSpec("HideNextEvent", "Next event", "Hide the next calendar event (\"Next: Standup in 12 min\"; calendars are set in Settings → Weather & time)", OptionKind.Bool),
+            new OptionSpec("City", "Own city", "only to differ from Settings → Weather & time; empty = the shared location"),
+        }) { Styles = new (string, string)[] { ("classic", "Classic"), ("segments", "LED digits") } },
+        new("cpu", "CPU", "处理器", "Load, temperature, clock, power, cores, per-thread bars") { Styles = new (string, string)[] { ("classic", "Classic"), ("arc", "Arc gauge"), ("led", "LED arc"), ("speedometer", "Speedometer (clock)"), ("segments", "LED digits (temp)"), ("enso", "Ensō"), ("hex", "Hex threads") } },
+        new("gpu", "GPU", "显卡", "Load, temperatures, VRAM, clock, fan, power") { Styles = new (string, string)[] { ("classic", "Classic"), ("arc", "Arc gauge"), ("led", "LED arc"), ("speedometer", "Speedometer"), ("segments", "LED digits (temp)"), ("enso", "Ensō") } },
+        new("power", "Power", "功耗", "Whole-PC power draw (measured CPU / GPU + estimate, or a smart PSU), energy today and its cost", 1, new[]
+        {
+            new OptionSpec("Price", "Price per kWh", "e.g. 0.30 (shows what today's use cost)"),
+            new OptionSpec("Currency", "Currency", "symbol, default from Windows region"),
+            new OptionSpec("Other", "Rest of PC (W)", "estimate for motherboard, RAM, drives, fans, RGB; default 45"),
+            new OptionSpec("Efficiency", "PSU efficiency %", "default 90 (80 PLUS Gold ≈ 90)"),
+            new OptionSpec("Max", "Gauge maximum (W)", "for arc / speedometer, default 600"),
+        }) { Styles = new (string, string)[] { ("classic", "Classic"), ("arc", "Arc gauge"), ("speedometer", "Speedometer"), ("segments", "LED digits") } },
+        new("fps", "FPS", "帧率", "Frame rate, 1% low and frame times of the app in focus (needs admin)")
+            { Styles = new (string, string)[] { ("classic", "Classic"), ("speedometer", "Speedometer"), ("tape", "Flight tape"), ("segments", "LED digits"), ("arc", "Arc gauge") } },
+        new("memory", "Memory", "内存", "RAM in use and committed memory") { Styles = new (string, string)[] { ("classic", "Classic"), ("arc", "Arc gauge"), ("led", "LED arc"), ("rings", "Rings"), ("enso", "Ensō") } },
+        new("network", "Network", "网络", "Download / upload speed, IP, session totals") { Styles = new (string, string)[] { ("classic", "Classic"), ("scope", "Oscilloscope") } },
+        new("ping", "Ping", "延迟", "Latency, jitter and packet loss to a host",
+            Options: new[] { new OptionSpec("Host", "Host", "default 223.5.5.5") }) { Styles = new (string, string)[] { ("classic", "Classic"), ("scope", "Oscilloscope"), ("segments", "LED digits") } },
+        new("disks", "Drives", "硬盘", "Free space per drive, read / write speed"),
+        new("drivehealth", "Drive health", "健康", "Is a drive wearing out or failing? Each drive's own verdict (SMART), wear, running time and temperature"),
+        new("aiusage", "AI usage", "智能", "How much Claude Code and Codex were used on this PC: tokens in the last 5 and 24 hours, per model and per hour, and Codex's limits. Read from their own logs; nothing is sent anywhere", 1, new[]
+        {
+            new OptionSpec("Cost", "Show cost", "What the same work would cost at the providers' list prices (US dollars): today and the last 7 days, per tool and model. An estimate; on a subscription you pay a flat fee instead", OptionKind.Bool),
+        }),
+        new("localmodels", "Local models", "模型", "The AI models running on this PC: what Ollama, LM Studio or a llama.cpp server has in memory, how much of it sits on the graphics card, when it unloads, and what else is on disk. Only asks the server on this PC; nothing is sent anywhere", 1, new[]
+        {
+            new OptionSpec("Server", "Server address", "empty = Ollama on this PC; LM Studio is localhost:1234, llama.cpp localhost:8080"),
+        }),
+        new("processes", "Top processes", "进程", "Busiest apps by CPU, with RAM") { Styles = new (string, string)[] { ("classic", "List"), ("radar", "Radar") } },
+        new("taskmanager", "Task manager", "任务", "Live stream graph of the apps using your CPU, memory and disk, with a ranked list and sparklines; tap to switch view", 2, new[]
+        {
+            new OptionSpec("Metric", "Starts on", "what the graph shows first; tap the tile to switch") { Choices = new[] { ("cpu", "CPU"), ("ram", "Memory"), ("disk", "Disk") } },
+            new OptionSpec("Seconds", "Graph length (s)", "30–120, default 90"),
+        }) { Styles = new (string, string)[] { ("stream", "Stream graph"), ("ring", "Rings") } },
+        new("temps", "Temperatures", "温度", "Every temperature sensor, found automatically") { Styles = new (string, string)[] { ("classic", "List"), ("tapes", "Flight tapes"), ("tubes", "Coolant tubes"), ("segments", "LED digits (hottest)") } },
+        new("fans", "Fans", "风扇", "Every fan and pump, found automatically"),
+        new("history", "History", "历史", "Graphs of the last hours (temperatures, load, FPS…)", 2, new[]
+        {
+            new OptionSpec("Series", "Graphs", "comma list: cpu.temp, gpu.temp, cpu.load, gpu.load, mem.load, net.down, net.up, ping, fps"),
+            new OptionSpec("Hours", "Hours", "1–24, default 24"),
+        }),
+        new("status", "Status board", "警报", "Caution and warning lamps lit by your alert limits (CPU hot, ping high, mic live…)", 1),
+        new("overview", "System orbit", "轨道", "Whole PC at a glance: CPU, GPU, RAM and network as orbiting planets or rings", 1)
+            { Styles = new (string, string)[] { ("orbit", "Orbit"), ("rings", "Rings") } },
+        new("recap", "Last session", "战报", "Summary of your last game: time played, FPS, peak temperatures"),
+        new("incidents", "Flight recorder", "异常", "What just happened? Notices stutters, a pinned CPU, overheating, full memory and ping jumps, and says what else was going on at that moment (the app that suddenly got busy, full graphics memory…)"),
+        new("tasks", "Tasks & agents", "任务", "Long-running commands (\"nook run npm test\") and coding agents such as Claude Code: what is still working, what has finished, and what is waiting for you"),
+        new("websites", "Websites", "站点", "Your sites: up / down, response time, SSL certificate and domain expiry, page content check", 1, new[]
+        {
+            new OptionSpec("Interval", "Check every (s)", "default 60; a failed check is retried after 15 s"),
+        }),
+        new("system", "System", "系统", "Windows version, motherboard, CPU / GPU / RAM specs"),
+        new("deck", "Control deck", "操控", "Touch buttons: apps, websites, hotkeys, mic mute, audio output, scripts…", 9, new[]
+        {
+            new OptionSpec("Columns", "Columns", "buttons per row, default automatic"),
+        }),
+        new("mixer", "Volume mixer", "音量", "Master volume, microphone and per-app volume sliders"),
+        new("media", "Now playing", "播放", "Current song / video with touch controls", 1, new[] { Large("cover and title") }),
+        new("lyrics", "Lyrics", "歌词", "Synced lyrics for the song that's playing (NetEase Cloud Music + lrclib.net)", 2, new[]
+        {
+            new OptionSpec("FontSize", "Lyrics size", "size of the lyrics text (also adjustable directly on the tile)")
+            {
+                Choices = new[]
+                {
+                    ("75", "Small (75%)"),
+                    ("90", "Compact (90%)"),
+                    ("100", "Standard (100%)"),
+                    ("115", "Medium large (115%)"),
+                    ("130", "Large (130%)"),
+                    ("150", "Extra large (150%)"),
+                    ("175", "Huge (175%)"),
+                },
+            },
+        }),
+        new("timer", "Focus timer", "集中", "Pomodoro timer with touch start / pause", 1, new[]
+        {
+            new OptionSpec("Focus", "Focus minutes", "default 25"),
+            new OptionSpec("Break", "Break minutes", "default 5"),
+        }) { Styles = new (string, string)[] { ("classic", "Classic"), ("arc", "Arc gauge"), ("enso", "Ensō") } },
+        new("weather", "Weather", "天气", "Current weather and 3-day forecast (Open-Meteo, no account)", 1, new[]
+        {
+            new OptionSpec("City", "Own city", "only to differ from Settings → Weather & time; e.g. Tokyo, Berlin DE, or 35.68,139.76"),
+        }),
+        new("forecast", "Hourly forecast", "预报", "Temperature curve, sky and rain chance for the next 6–24 hours", 2, new[]
+        {
+            new OptionSpec("City", "Own city", "only to differ from Settings → Weather & time; empty = the shared location"),
+            new OptionSpec("Hours", "Hours", "6–24, default 12"),
+        }),
+        new("calendar", "Calendar", "日历", "This month at a glance, with a dot under days that have events (calendars from Settings → Weather & time)"),
+        new("agenda", "Agenda", "日程", "Upcoming events from Google / Outlook / iCloud calendars (iCal link)", 1, new[]
+        {
+            new OptionSpec("Calendars", "iCal links", "only to differ from Settings → Weather & time; secret .ics address(es), comma separated", OptionKind.Secret),
+            new OptionSpec("Days", "Days ahead", "default 3"),
+        }),
+        new("worldclock", "World clock", "世界", "Time in other cities", 1, new[]
+        {
+            new OptionSpec("Zones", "Zones", "Tokyo Standard Time=Tokyo; America/New_York=New York"),
+        }),
+        new("battery", "Battery", "电池", "Charge, power source and time left (laptops)") { Styles = new (string, string)[] { ("classic", "Classic"), ("arc", "Arc gauge"), ("led", "LED arc") } },
+        new("activity", "Activity", "活动", "App in focus and today's per-app usage"),
+        new("photos", "Photo frame", "相框", "Your photos from a folder, one after another with a soft crossfade; tap for the next", 2, new[]
+        {
+            new OptionSpec("Folder", "Folder", "empty = your Pictures folder", OptionKind.Folder),
+            new OptionSpec("Every", "Every (s)", "seconds per photo, default 20, at least 5"),
+            new OptionSpec("Fit", "Fit", "how a photo that isn't the tile's shape is shown") { Choices = new[] { ("fill", "Fill the tile (crops the edges)"), ("fit", "Whole photo (bars at the sides)") } },
+            new OptionSpec("Shuffle", "Shuffle", "Shuffle the photos", OptionKind.Bool),
+            new OptionSpec("Caption", "Caption", "a line of text in the corner of each photo") { Choices = new[] { ("none", "None"), ("name", "File name"), ("date", "Date taken") } },
+            new OptionSpec("Subfolders", "Subfolders", "Include subfolders", OptionKind.Bool),
+        }),
+        new("mirror", "Mirror", "镜像", "Live copy of your main screen, a window or a screen area (Discord, OBS, a minimap…)", 2, new[]
+        {
+            new OptionSpec("Screen", "Screen", "main, or a monitor number (1, 2…) to mirror a whole screen"),
+            new OptionSpec("Window", "Or a window", "process name or part of the title, e.g. Discord"),
+            new OptionSpec("Region", "Or screen area", "x,y,width,height on the main screen, e.g. 0,0,800,600"),
+            new OptionSpec("Crop", "Crop window", "x,y,width,height inside the window (optional)"),
+            new OptionSpec("Fps", "Frames / second", "default 5, max 30"),
+        }),
+        new("github", "GitHub", "仓库", "Latest CI run and open pull requests per repository", 1, new[]
+        {
+            new OptionSpec("Repos", "Repositories", "owner/repo, owner/other"),
+            new OptionSpec("Token", "Token", "optional; needed for private repos", OptionKind.Secret),
+        }),
+        new("notifications", "Notifications", "通知",
+            "Discord, WhatsApp, mail… notifications from this PC, newest first; tap one to dismiss it. Kept in memory only, never sent to the phone page", 1, new[]
+        {
+            new OptionSpec("Only", "Only these apps", "comma list, e.g. Discord, WhatsApp; empty = all"),
+            new OptionSpec("Hide", "Hide these apps", "comma list, e.g. Steam, OneDrive"),
+            new OptionSpec("HideText", "Hide message text", "privacy: show only the app and title", OptionKind.Bool),
+            new OptionSpec("Keep", "Keep for (minutes)", "default 60"),
+        }),
+        new("webvalue", "Web value", "数值", "Any number or text from a web address or JSON API (a price, a counter, a sensor), with a sparkline", 1, new[]
+        {
+            new OptionSpec("Url", "Address", "https://… that answers with JSON or a plain value"),
+            new OptionSpec("Field", "Field", "where the value is in the JSON, e.g. current.temperature_2m, data.items[0].price; empty for a plain answer"),
+            new OptionSpec("Label", "Label", "shown under the value, e.g. Outside"),
+            new OptionSpec("Unit", "Unit", "e.g. °C, $, users"),
+            new OptionSpec("Decimals", "Decimals", "digits after the point; default automatic"),
+            new OptionSpec("Every", "Check every (s)", "default 60, at least 10"),
+            new OptionSpec("Min", "Gauge minimum", "for the arc gauge, default 0"),
+            new OptionSpec("Max", "Gauge maximum", "for the arc gauge, default 100"),
+            new OptionSpec("Header", "Request header", "optional, e.g. Authorization: Bearer abc123", OptionKind.Secret),
+        }) { Styles = new (string, string)[] { ("classic", "Classic"), ("arc", "Arc gauge"), ("segments", "LED digits") } },
+        new("sensors", "Sensors", "传感", "Hand-picked LibreHardwareMonitor sensors (advanced, IDs in config.json)"),
+    };
+
+    public static ModuleInfo? Find(string type) =>
+        All.FirstOrDefault(m => m.Type.Equals(type, StringComparison.OrdinalIgnoreCase));
+
+    public static readonly IReadOnlyList<(string Id, string Name, string Description)> Presets = new[]
+    {
+        ("main", "Recommended", "Clock + weather, CPU, GPU, memory, power, network, status lamps, media"),
+        ("miniscreen", "Mini screen (5.5\" big text)", "Fewer tiles with larger text for small secondary displays viewed from afar"),
+        ("default", "Classic", "The original nine tiles"),
+        ("essentials", "Essentials", "Clock, CPU, GPU, memory, network, media"),
+        ("gaming", "Gaming", "FPS, temperatures, status lamps, power, ping, last session"),
+        ("monitor", "System monitor", "Live task manager, CPU, GPU, memory, network, drives, temperatures"),
+        ("deck", "Control", "Control deck, volume mixer, focus timer"),
+        ("media", "Media", "Big now playing with synced lyrics"),
+        ("ambient", "Ambient", "Big clock, weather, hourly forecast, system orbit, calendar, world clock"),
+        ("desk", "Desk", "Weather, calendar, world clock and focus time"),
+        ("photoframe", "Photo frame", "Your photos across the screen, with the time, weather and music underneath"),
+        ("developer", "Developer", "Tasks & agents, flight recorder, GitHub, AI usage, CPU, memory, focus timer"),
+        ("home", "Home", "Clock, weather, agenda, calendar and photos"),
+        ("everything", "Everything", "Every built-in tile that needs no setup"),
+    };
+
+    /// <summary>The module list for a preset. "type:2" spans two columns, "type:9" the full width, "type!" turns on Large.</summary>
+    public static List<ModuleConfig> Preset(string id)
+    {
+        string[] types = id switch
+        {
+            "main" => new[] { "clock:2", "cpu", "gpu", "memory", "power", "network", "status", "media:2" },
+            "miniscreen" => new[] { "clock:2", "cpu", "gpu", "media:2" },
+            "essentials" => new[] { "clock:2", "cpu", "gpu", "memory", "network", "media:2" },
+            "gaming" => new[] { "fps", "cpu", "gpu", "temps", "status", "power", "ping", "processes", "recap" },
+            "monitor" => new[] { "taskmanager:2", "cpu", "gpu", "memory", "network", "disks", "temps" },
+            "deck" => new[] { "deck:9", "mixer", "timer" },
+            "media" => new[] { "media:2!", "lyrics:3" },
+            "ambient" => new[] { "clock:9!", "weather", "forecast:2", "overview", "calendar", "worldclock" },
+            // Under the photo the clock is a narrow tile next to a Weather tile: it doesn't repeat the weather.
+            "photoframe" => new[] { "photos:9", "clock?HideWeather", "weather", "media" },
+            "developer" => new[] { "tasks:2", "incidents:2", "github", "aiusage", "cpu", "memory", "timer" },
+            "home" => new[] { "clock:2", "weather", "photos", "forecast:2", "agenda", "calendar" },
+            "desk" => new[] { "clock", "weather", "forecast:2", "calendar", "worldclock", "cpu", "memory", "timer", "activity", "media:2" },
+            "everything" => new[]
+            {
+                "clock", "weather", "forecast:2", "cpu", "gpu", "fps", "memory", "network", "temps", "fans", "ping", "disks",
+                "processes", "taskmanager:2", "status", "power", "overview", "history:2", "system", "calendar", "worldclock", "activity", "media", "timer", "mixer", "battery",
+            },
+            _ => new[] { "clock:2", "cpu", "gpu", "memory", "network", "disks", "processes", "activity", "media" },
+        };
+        return Tiles(types);
+    }
+
+    /// <summary>New tiles from a list written as "type", "type:2" (width), "type!" (Large), "type?Option" (a switch turned on).</summary>
+    public static List<ModuleConfig> Tiles(IEnumerable<string> types) => types.Select(t =>
+    {
+        string[] switches = t.Split('?');
+        bool large = switches[0].EndsWith('!');
+        var parts = switches[0].TrimEnd('!').Split(':');
+        var m = New(parts[0]); // with a new tile's own defaults (deck buttons, shuffled photos…)
+        m.Span = parts.Length > 1 ? int.Parse(parts[1]) : 1;
+        if (large)
+            m.SetOpt("Large", "true");
+        foreach (var on in switches.Skip(1))
+            m.SetOpt(on, "true");
+        return m;
+    }).ToList();
+
+    /// <summary>
+    /// Replaces a page's layout with a preset but keeps each tile's own settings (city, buttons, sensors…).
+    /// Tiles the preset doesn't use stay on the page, switched off, so nothing configured is lost.
+    /// </summary>
+    public static void ApplyPreset(PageConfig page, string id)
+    {
+        var old = page.Modules;
+        var result = new List<ModuleConfig>();
+        foreach (var p in Preset(id))
+        {
+            var existing = old.FirstOrDefault(m => m.Type.Equals(p.Type, StringComparison.OrdinalIgnoreCase) && !result.Contains(m));
+            var m = existing ?? p;
+            m.Enabled = true;
+            m.Span = p.Span;
+            foreach (var key in new[] { "Large", "HideWeather" })
+                if (p.OptBool(key))
+                    m.SetOpt(key, "true");
+            result.Add(m);
+        }
+        foreach (var m in old.Where(m => !result.Contains(m)))
+        {
+            m.Enabled = false;
+            result.Add(m);
+        }
+        page.Modules = result;
+        if (id == "media")
+            page.Columns = 5;
+    }
+
+    public static ModuleConfig New(string type)
+    {
+        var info = Find(type);
+        var m = new ModuleConfig { Type = type, Span = info?.DefaultSpan ?? 1 };
+        if (type == "deck")
+            m.Buttons = DeckDefaults.Buttons();
+        if (type == "photos")
+        {
+            // On by default; a switch that is off simply has no value, so a new tile starts with them set.
+            m.SetOpt("Shuffle", "true");
+            m.SetOpt("Subfolders", "true");
+        }
+        return m;
+    }
+}
+
+/// <summary>The buttons a new control deck starts with.</summary>
+public static class DeckDefaults
+{
+    public static List<DeckButton> Buttons() => new()
+    {
+        new() { Icon = "mic", Label = "麦克风", Action = "mic" },
+        new() { Icon = "mute", Label = "静音", Action = "mute" },
+        new() { Icon = "headphones", Label = "切换输出", Action = "output" },
+        new() { Icon = "prev", Label = "上一首", Action = "media", Target = "previous" },
+        new() { Icon = "play", Label = "播放", Action = "media", Target = "playpause" },
+        new() { Icon = "next", Label = "下一首", Action = "media", Target = "next" },
+        new() { Icon = "voldown", Label = "音量 −", Action = "volume", Target = "-5" },
+        new() { Icon = "volume", Label = "音量 +", Action = "volume", Target = "+5" },
+        new() { Icon = "camera", Label = "截图", Action = "screenshot" },
+        new() { Icon = "chart", Label = "任务管理器", Action = "launch", Target = "taskmgr.exe" },
+        new() { Icon = "folder", Label = "下载", Action = "url", Target = "shell:Downloads" },
+        new() { Icon = "theme", Label = "切换主题", Action = "theme", Target = "next" },
+        new() { Icon = "pages", Label = "下一页", Action = "page", Target = "next" },
+        new() { Icon = "scenes", Label = "自动场景", Action = "scenes" },
+        new() { Icon = "lock", Label = "锁屏", Action = "lock" },
+    };
+}
